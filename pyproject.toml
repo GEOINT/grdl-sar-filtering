@@ -1,0 +1,64 @@
+[build-system]
+requires = ["setuptools>=45", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "grdl-sar-filtering"
+version = "0.1.0"
+description = "Multi-channel SAR speckle filtering algorithms for the GRDL framework (MuLoG, NL-SAR)"
+readme = "README.md"
+requires-python = ">=3.11"
+license = {text = "MIT"}
+authors = [
+    {name = "geoint.org", email = "noreply@geoint.org"}
+]
+keywords = ["SAR", "PolSAR", "InSAR", "speckle", "filtering", "MuLoG", "NLSAR"]
+dependencies = [
+    "numpy>=1.20.0",
+    "grdl>=0.5.1",
+]
+
+[project.optional-dependencies]
+mulog = [
+    # mulog 0.0.4 is the CeCILL-licensed upstream; install from local clone or
+    # future PyPI release:  pip install /path/to/mulog2022-python
+    "mulog>=0.0.4",
+]
+dev = [
+    "pytest>=7.0.0",
+    "pytest-cov>=4.0.0",
+    "ruff>=0.1.0",
+    "black>=23.0.0",
+    "mypy>=1.0.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/ngageoint/grdl-sar-filtering"
+Repository = "https://github.com/ngageoint/grdl-sar-filtering"
+
+[project.entry-points."grdl.processors"]
+sar_filtering = "grdl_sar_filtering.processing"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["grdl_sar_filtering*"]
+
+[tool.black]
+line-length = 100
+target-version = ['py311']
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+python_classes = ["Test*"]
+python_functions = ["test_*"]
+addopts = "-v --cov=grdl_sar_filtering --cov-report=term-missing"
+
+[tool.mypy]
+python_version = "3.11"
+warn_return_any = true
+warn_unused_configs = true

@@ -1,0 +1,64 @@
+# -*- coding: utf-8 -*-
+"""
+Tests for the NL-SAR filter adapter.
+
+All tests requiring the compiled nlsartoolbox module are skipped when it is
+absent (controlled via pytest.importorskip).
+"""
+import numpy as np
+import pytest
+
+from grdl_sar_filtering.filters.nlsar import NLSARFilter, NLSARFilterBackend
+
+
+class TestNLSARFilterBackend:
+    """Unit tests that do NOT require nlsartoolbox to be compiled."""
+
+    def test_rejects_bad_number_looks(self):
+        with pytest.raises(ValueError):
+            NLSARFilterBackend(number_looks=-1.0)
+
+    def test_rejects_3d_array(self):
+        backend = NLSARFilterBackend(number_looks=3.0)
+        with pytest.raises(ValueError, match="2-D.*4-D"):
+            backend.apply(np.zeros((10, 10, 3)))
+
+    def test_raises_import_error_without_nlsar(self, monkeypatch):
+        """apply() must raise ImportError with build hint if nlsartoolbox is absent."""
+        import sys
+        monkeypatch.setitem(sys.modules, "nlsartoolbox", None)
+        backend = NLSARFilterBackend(number_looks=3.0)
+        with pytest.raises(ImportError, match="./configure"):
+            backend.apply(np.zeros((4, 4, 2, 2), dtype=complex))
+
+
+class TestNLSARFilterIntegration:
+    """Integration tests — skipped when nlsartoolbox is not compiled/installed."""
+
+    @pytest.fixture(autouse=True)
+    def require_nlsar(self):
+        pytest.importorskip(
+            "nlsartoolbox", reason="nlsartoolbox not compiled/installed"
+        )
+
+    @pytest.fixture
+    def covariance_image(self):
+        """Synthetic 2×2 diagonal covariance field."""
+        rng = np.random.default_rng(42)
+        M, N, D = 32, 32, 2
+        field = np.zeros((M, N, D, D), dtype=np.complex64)
+        for i in range(D):
+            field[:, :, i, i] = rng.exponential(scale=1.0, size=(M, N)).astype(
+                np.float32
+            )
+        return field
+
+    def test_covariance_shape_preserved(self, covariance_image):
+        f = NLSARFilter(number_looks=3.0, verbose=0)
+        result = f.apply(covariance_image)
+        assert result.shape == covariance_image.shape
+
+    def test_factory_kwarg_override(self, covariance_image):
+        f = NLSARFilter(number_looks=1.0, verbose=0)
+        result = f.apply(covariance_image, number_looks=3.0)
+        assert result.shape == covariance_image.shape
