@@ -56,6 +56,30 @@ def _make_synthetic_covariance(m: int = 64, n: int = 64, d: int = 2) -> np.ndarr
     return cov
 
 
+def _make_wishart_noise(
+    m: int = 64,
+    n: int = 64,
+    d: int = 2,
+    looks: int = 3,
+    seed: int = 17,
+) -> np.ndarray:
+    """Create a homogeneous complex Wishart covariance field for NL-SAR stats."""
+    rng = np.random.default_rng(seed)
+    sigma = np.eye(d, dtype=np.complex64)
+    chol = np.linalg.cholesky(sigma)
+    noise = np.empty((m, n, d, d), dtype=np.complex64)
+
+    for i in range(m):
+        for j in range(n):
+            samples = (
+                rng.normal(size=(looks, d)) + 1j * rng.normal(size=(looks, d))
+            ).astype(np.complex64) / np.sqrt(2.0)
+            samples = samples @ chol.T
+            cov = (samples.conj().T @ samples) / looks
+            noise[i, j] = cov.astype(np.complex64)
+    return noise
+
+
 def _list_grdl_processor_entry_points() -> None:
     """Print registered grdl.processors entry points."""
     eps = importlib.metadata.entry_points(group="grdl.processors")
@@ -67,8 +91,13 @@ def _list_grdl_processor_entry_points() -> None:
 def _build_step(backend: str, number_looks: float) -> Callable[[np.ndarray], np.ndarray]:
     """Return a callable workflow step bound to the chosen backend."""
     filt = create_speckle_filter(backend, number_looks=number_looks)
+    noise_image = None
+    if backend == "nlsar":
+        noise_image = _make_wishart_noise(looks=max(1, int(round(number_looks))))
 
     def _run_filter(arr: np.ndarray) -> np.ndarray:
+        if noise_image is not None:
+            return filt.apply(arr, noise_image=noise_image)
         return filt.apply(arr)
 
     return _run_filter

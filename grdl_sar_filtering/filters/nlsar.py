@@ -26,6 +26,9 @@ Notes
 -----
 - Linux only in phase 1. Windows/macOS builds are not tested.
 - ``nlsartoolbox`` is not available on PyPI. It must be built from source.
+- ``sarnlstats`` must be learned from a separate homogeneous noise-only SAR
+    covariance image, exposed here as the required runtime kwarg
+    ``noise_image=...``.
 - ``sarnlstats`` allocates a native heap object; the adapter releases it with
   ``sarnlstats_free`` in a ``try/finally`` block to prevent memory leaks.
 - Upstream ``sarnlsar`` exposes a second equivalent-looks output. The current
@@ -77,6 +80,30 @@ def _require_nlsar():
         raise ImportError(_NLSAR_IMPORT_ERROR) from exc
 
 
+def _resolve_noise_image(image: np.ndarray, noise_image: object) -> np.ndarray:
+    """Validate and normalize the homogeneous noise image for ``sarnlstats``."""
+    if noise_image is None:
+        raise ValueError(
+            "NLSARFilter requires a homogeneous noise_image for statistics learning. "
+            "Pass a 2-D or 4-D SAR covariance image via noise_image=..."
+        )
+    if not isinstance(noise_image, np.ndarray):
+        raise TypeError(
+            f"'noise_image' must be a numpy.ndarray, got {type(noise_image).__name__!r}."
+        )
+
+    validate_sar_array(noise_image, name="noise_image")
+    if noise_image.ndim != image.ndim:
+        raise ValueError(
+            "'noise_image' must have the same number of dimensions as the input image."
+        )
+    if image.ndim == 4 and noise_image.shape[2:] != image.shape[2:]:
+        raise ValueError(
+            "'noise_image' must have the same covariance matrix dimensions as the input image."
+        )
+    return np.ascontiguousarray(noise_image, dtype=np.complex64)
+
+
 class NLSARFilterBackend(SpeckleFilterBase):
     """Low-level NL-SAR adapter independent of GRDL processor decorators."""
 
@@ -102,7 +129,14 @@ class NLSARFilterBackend(SpeckleFilterBase):
         self.hPmax = hPmax
 
     def _apply(self, image: np.ndarray, **kwargs) -> np.ndarray:
-        """Run NL-SAR and return only the filtered image."""
+        """Run NL-SAR and return only the filtered image.
+
+        Required keyword arguments
+        --------------------------
+        noise_image:
+            Homogeneous noise-only SAR image used by ``sarnlstats`` to learn
+            Wishart noise statistics.
+        """
         nlsartb = _require_nlsar()
 
         number_looks = float(kwargs.get("number_looks", self.number_looks))
@@ -113,6 +147,7 @@ class NLSARFilterBackend(SpeckleFilterBase):
         hWmax = int(kwargs.get("hWmax", self.hWmax))
         hPmin = int(kwargs.get("hPmin", self.hPmin))
         hPmax = int(kwargs.get("hPmax", self.hPmax))
+        noise_image = _resolve_noise_image(image, kwargs.get("noise_image"))
 
         image_c = np.ascontiguousarray(image, dtype=np.complex64)
 
@@ -123,18 +158,25 @@ class NLSARFilterBackend(SpeckleFilterBase):
             verbose,
         )
 
-        stats_handle = nlsartb.sarnlstats(
-            image_c,
-            number_looks,
-            verbose,
-            hWmin,
-            hWmax,
-            hPmin,
-            hPmax,
-        )
+        stats_args: list[object] = [noise_image, number_looks]
+        if verbose != 1 or any(value != 0 for value in (hWmin, hWmax, hPmin, hPmax)):
+            stats_args.append(verbose)
+            if any(value != 0 for value in (hWmin, hWmax, hPmin, hPmax)):
+                stats_args.extend([hWmin, hWmax, hPmin, hPmax])
+
+        stats_handle = nlsartb.sarnlstats(*stats_args)
+        if not stats_handle:
+            raise RuntimeError("nlsartoolbox.sarnlstats returned an invalid statistics handle.")
         try:
             logger.debug("NL-SAR sarnlsar: rho=%.3f h=%.3f", rho, h)
-            filtered, _looks = nlsartb.sarnlsar(image_c, stats_handle, verbose, rho, h)
+            raw_result = nlsartb.sarnlsar(image_c, stats_handle, verbose, rho, h)
+            filtered = raw_result[0] if isinstance(raw_result, tuple) else raw_result
+        except Exception as exc:
+            raise RuntimeError(
+                "nlsartoolbox failed while computing NL-SAR output. "
+                "Verify that noise_image is a homogeneous Wishart-distributed covariance image "
+                f"with the correct number_looks={number_looks}."
+            ) from exc
         finally:
             nlsartb.sarnlstats_free(stats_handle)
 
@@ -148,6 +190,12 @@ class NLSARFilter(ImageTransform):
 
     Accepts 4-D covariance fields ``(M, N, D, D)`` or 2-D intensity images
     ``(M, N)`` and preserves input shape.
+
+    Notes
+    -----
+    ``apply()`` requires a separate homogeneous ``noise_image=...`` kwarg for
+    ``sarnlstats``. This mirrors upstream NL-SAR usage, where filtering
+    statistics are learned from a noise-only image, not from the target image.
     """
 
     number_looks: Annotated[float, Range(min=0.01), Desc("Equivalent number of looks")] = 1.0
@@ -160,10 +208,18 @@ class NLSARFilter(ImageTransform):
     hPmax: Annotated[int, Range(min=0), Desc("Max patch half-width (0=auto)")] = 0
 
     def apply(self, source: np.ndarray, **kwargs) -> np.ndarray:  # type: ignore[override]
-        """Apply NL-SAR speckle filtering."""
+        """Apply NL-SAR speckle filtering.
+
+        Required keyword arguments
+        --------------------------
+        noise_image:
+            Homogeneous noise-only SAR image used to estimate NL-SAR
+            similarity statistics.
+        """
         validate_sar_array(source)
         params = self._resolve_params(kwargs)
         validate_number_looks(params["number_looks"])
+        noise_image = kwargs.get("noise_image")
 
         backend = NLSARFilterBackend(
             number_looks=params["number_looks"],
@@ -175,4 +231,4 @@ class NLSARFilter(ImageTransform):
             hPmin=params["hPmin"],
             hPmax=params["hPmax"],
         )
-        return backend._apply(source)
+        return backend._apply(source, noise_image=noise_image)
